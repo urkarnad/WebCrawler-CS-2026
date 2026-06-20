@@ -1,7 +1,7 @@
 package crawler.protocol;
 
 import crawler.model.Task;
-import crawler.model.TaskQueue;
+import crawler.server.TaskQueue;
 import crawler.model.TaskStatus;
 import org.junit.jupiter.api.Test;
 

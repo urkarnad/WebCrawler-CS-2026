@@ -3,7 +3,7 @@ package crawler.model;
 import java.time.Instant;
 
 public class WorkerInfo {
-    String workerId;
+    public String workerId;
     volatile Instant lastHeartbeat;
     volatile boolean busy;
 

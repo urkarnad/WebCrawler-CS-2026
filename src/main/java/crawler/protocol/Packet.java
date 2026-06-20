@@ -6,10 +6,10 @@ public class Packet {
     public static final byte CURRENT_VERSION = 0x01;
 
     byte version;
-    PacketType type;
-    int taskId;
+    public PacketType type;
+    public int taskId;
     final byte flags;
-    byte[] payload;
+    public byte[] payload;
 
     public Packet(byte version, PacketType type, int taskId, byte flags, byte[] payload) {
         this.version = version;
