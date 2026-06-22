@@ -1,6 +1,9 @@
 package crawler.server;
 
 import crawler.crypto.AesCipher;
+import crawler.db.ResultRepository;
+import crawler.db.TaskRepository;
+import crawler.model.CrawlResult;
 import crawler.model.Task;
 import crawler.protocol.Packet;
 import crawler.protocol.PacketDecoder;
@@ -10,15 +13,23 @@ import crawler.protocol.PacketType;
 import java.io.*;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.Arrays;
+import java.util.List;
 
 
 public class ClientHandler implements Runnable {
+
+    private static final String RESULT_DELIMITER = "|||";
+    private static final String LINKS_DELIMITER = ",";
 
     private final Socket socket;
     private final TaskQueue taskQueue;
     private final WorkerRegistry workerRegistry;
     private final Blacklist blacklist;
     private final AesCipher cipher;
+    private final TaskRepository taskRepository;
+    private final ResultRepository resultRepository;
 
     private final PacketEncoder encoder = new PacketEncoder();
     private final PacketDecoder decoder = new PacketDecoder();
@@ -26,12 +37,15 @@ public class ClientHandler implements Runnable {
     private String workerId;
 
     public ClientHandler(Socket socket, TaskQueue taskQueue, WorkerRegistry workerRegistry,
-                         Blacklist blacklist, AesCipher cipher) {
+                         Blacklist blacklist, AesCipher cipher,
+                         TaskRepository taskRepository, ResultRepository resultRepository) {
         this.socket = socket;
         this.taskQueue = taskQueue;
         this.workerRegistry = workerRegistry;
         this.blacklist = blacklist;
         this.cipher = cipher;
+        this.taskRepository = taskRepository;
+        this.resultRepository = resultRepository;
     }
 
     @Override
@@ -65,6 +79,7 @@ public class ClientHandler implements Runnable {
             case TASK_RESULT -> handleTaskResult(request);
             case HEARTBEAT -> handleHeartbeat(request);
             case BLACKLIST_ADD -> handleBlacklistAdd(request);
+            case GET_RESULT -> handleGetResult(request);
             default -> errorResponse(request.taskId, "Непідтримуваний тип пакету: " + request.type);
         };
     }
@@ -72,7 +87,6 @@ public class ClientHandler implements Runnable {
     private Packet handleAuth(Packet request) {
         this.workerId = decodeString(request.payload);
         workerRegistry.register(workerId);
-
         return new Packet(PacketType.AUTH, request.taskId, encodeString("OK"));
     }
 
@@ -87,6 +101,8 @@ public class ClientHandler implements Runnable {
         if (task == null) {
             return errorResponse(request.taskId, "URL вже додано раніше: " + url);
         }
+
+        persistTask(task);
         return new Packet(PacketType.NEW_TASK, task.getId(), encodeString("ACCEPTED"));
     }
 
@@ -95,12 +111,30 @@ public class ClientHandler implements Runnable {
         if (task == null) {
             return new Packet(PacketType.FETCH_TASK, 0, encodeString("NO_TASK"));
         }
+        persistTask(task);
         return new Packet(PacketType.FETCH_TASK, task.getId(), encodeString(task.getUrl()));
     }
 
     private Packet handleTaskResult(Packet request) {
-        taskQueue.markDone(request.taskId);
-        return new Packet(PacketType.TASK_RESULT, request.taskId, encodeString("STORED"));
+        String payload = decodeString(request.payload);
+        String[] parts = payload.split(java.util.regex.Pattern.quote(RESULT_DELIMITER), 2);
+        String title = parts.length > 0 ? parts[0] : "";
+        List<String> links = (parts.length > 1 && !parts[1].isEmpty())
+                ? Arrays.asList(parts[1].split(LINKS_DELIMITER))
+                : List.of();
+
+        int taskId = request.taskId;
+        taskQueue.markDone(taskId);
+
+        CrawlResult result = new CrawlResult(taskId, title, null, links);
+        persistResult(result);
+
+        Task task = taskQueue.getTaskById(taskId);
+        if (task != null) {
+            persistTask(task);
+        }
+
+        return new Packet(PacketType.TASK_RESULT, taskId, encodeString("STORED"));
     }
 
     private Packet handleHeartbeat(Packet request) {
@@ -116,8 +150,41 @@ public class ClientHandler implements Runnable {
         return new Packet(PacketType.BLACKLIST_ADD, request.taskId, encodeString("ADDED"));
     }
 
+
+    private Packet handleGetResult(Packet request) {
+        int taskId = request.taskId;
+        try {
+            var resultOpt = resultRepository.findByTaskId(taskId);
+            if (resultOpt.isEmpty()) {
+                return new Packet(PacketType.GET_RESULT, taskId, encodeString("NOT_FOUND"));
+            }
+            CrawlResult result = resultOpt.get();
+            String payload = result.title + RESULT_DELIMITER
+                    + String.join(LINKS_DELIMITER, result.foundLinks);
+            return new Packet(PacketType.GET_RESULT, taskId, encodeString(payload));
+        } catch (SQLException e) {
+            return errorResponse(taskId, "Помилка читання результату з БД: " + e.getMessage());
+        }
+    }
+
     private Packet errorResponse(int taskId, String message) {
         return new Packet(PacketType.BROADCAST, taskId, encodeString("ERROR: " + message));
+    }
+
+    private void persistTask(Task task) {
+        try {
+            taskRepository.save(task);
+        } catch (SQLException e) {
+            System.err.println("Не вдалося зберегти задачу #" + task.getId() + " в БД: " + e.getMessage());
+        }
+    }
+
+    private void persistResult(CrawlResult result) {
+        try {
+            resultRepository.save(result);
+        } catch (SQLException e) {
+            System.err.println("Не вдалося зберегти результат задачі #" + result.taskId + " в БД: " + e.getMessage());
+        }
     }
 
     private Packet readEncryptedPacket(DataInputStream rawIn) throws IOException {

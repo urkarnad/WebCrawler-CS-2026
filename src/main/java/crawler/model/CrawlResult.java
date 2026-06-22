@@ -3,10 +3,10 @@ package crawler.model;
 import java.util.List;
 
 public class CrawlResult {
-    int taskId;
-    String title;
-    String rawContent;
-    List<String> foundLinks;
+    public int taskId;
+    public String title;
+    public String rawContent;
+    public List<String> foundLinks;
 
     public CrawlResult(int taskId, String title, String rawContent, List<String> foundLinks) {
         this.taskId = taskId;
