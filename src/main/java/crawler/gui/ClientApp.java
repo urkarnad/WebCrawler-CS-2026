@@ -7,6 +7,7 @@ import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 
 public class ClientApp extends JFrame {
@@ -44,7 +45,7 @@ public class ClientApp extends JFrame {
         Theme.styleWindowBackground(center);
         center.add(buildInputPanel(), BorderLayout.NORTH);
         center.add(buildTablePanel(), BorderLayout.CENTER);
-        center.add(buildHintLabel(), BorderLayout.SOUTH);
+        center.add(buildBottomPanel(), BorderLayout.SOUTH);
         root.add(center, BorderLayout.CENTER);
 
         setContentPane(root);
@@ -174,11 +175,20 @@ public class ClientApp extends JFrame {
         return scrollPane;
     }
 
-    private JLabel buildHintLabel() {
+    private JComponent buildBottomPanel() {
+        JPanel panel = new JPanel(new BorderLayout(10, 0));
+        Theme.styleWindowBackground(panel);
+
         JLabel hint = new JLabel("Tip: Double-click a row to view the meowl result");
         hint.setFont(Theme.FONT_LABEL);
         hint.setForeground(Theme.TEXT_SECONDARY);
-        return hint;
+
+        JButton cancelButton = Theme.createPrimaryButton("Cancel selected");
+        cancelButton.addActionListener(e -> onCancelTask());
+
+        panel.add(hint, BorderLayout.WEST);
+        panel.add(cancelButton, BorderLayout.EAST);
+        return panel;
     }
 
     private void onAddTask() {
@@ -216,6 +226,45 @@ public class ClientApp extends JFrame {
     }
 
 
+    private void onCancelTask() {
+        int row = table.getSelectedRow();
+        if (row < 0) {
+            JOptionPane.showMessageDialog(this, "First, select a task in the table.",
+                    "Nothing chosen", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        int taskId = (Integer) tableModel.getValueAt(row, COLUMN_TASK_ID);
+        if (taskId == 0) {
+            JOptionPane.showMessageDialog(this,
+                    "There is no id for this task (the request was rejected by the server).",
+                    "Cannot cancel", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
+        new SwingWorker<String, Void>() {
+            @Override
+            protected String doInBackground() throws IOException {
+                return connection.cancelTask(taskId);
+            }
+
+            @Override
+            protected void done() {
+                String result;
+                try {
+                    result = get();
+                } catch (Exception e) {
+                    result = "ERROR: " + e.getMessage();
+                }
+                if (result.equals("CANCELLED")) {
+                    tableModel.setValueAt("CANCELLED", row, COLUMN_STATUS);
+                } else {
+                    JOptionPane.showMessageDialog(ClientApp.this, result,
+                            "Cannot cancel", JOptionPane.WARNING_MESSAGE);
+                }
+            }
+        }.execute();
+    }
+
     private void onViewResult() {
         int row = table.getSelectedRow();
         if (row < 0) {
@@ -231,48 +280,110 @@ public class ClientApp extends JFrame {
             return;
         }
 
-        new SwingWorker<String, Void>() {
+        new SwingWorker<UserConnection.TaskTreeResult, Void>() {
             @Override
-            protected String doInBackground() throws IOException {
+            protected UserConnection.TaskTreeResult doInBackground() throws IOException {
                 return connection.getResult(taskId);
             }
 
             @Override
             protected void done() {
-                String rawResult;
+                UserConnection.TaskTreeResult result;
                 try {
-                    rawResult = get();
+                    result = get();
                 } catch (Exception e) {
-                    rawResult = "Query error: " + e.getMessage();
+                    result = new UserConnection.TaskTreeResult(false, "Query error: " + e.getMessage(), null, java.util.List.of());
                 }
-                showResultDialog(url, rawResult);
+                showResultDialog(url, result);
             }
         }.execute();
     }
 
-    private void showResultDialog(String url, String rawResult) {
-        String message;
-        if (rawResult.equals("NOT_FOUND")) {
-            message = "The result is not yet ready (the task is in processing or not completed).";
-        } else if (rawResult.startsWith("ERROR")) {
-            message = rawResult;
-        } else {
-            String[] parts = rawResult.split("\\|\\|\\|", 2);
-            String title = parts.length > 0 ? parts[0] : "";
-            String links = (parts.length > 1 && !parts[1].isEmpty())
-                    ? parts[1].replace(",", "\n")
-                    : "(no links found)";
-            message = "Title: " + title + "\n\nFound links:\n" + links;
-        }
+    private void showResultDialog(String url, UserConnection.TaskTreeResult result) {
+        String message = buildResultText(url, result);
 
-        JTextArea textArea = new JTextArea(message, 12, 50);
+        JTextArea textArea = new JTextArea(message, 16, 60);
         textArea.setEditable(false);
         textArea.setLineWrap(true);
         textArea.setFont(Theme.FONT_BODY);
         textArea.setBackground(Theme.WHITE);
         textArea.setForeground(Theme.TEXT_PRIMARY);
-        JOptionPane.showMessageDialog(this, new JScrollPane(textArea),
-                "Result: " + url, JOptionPane.PLAIN_MESSAGE);
+
+        JDialog dialog = new JDialog(this, "Result: " + url, true);
+        dialog.setLayout(new BorderLayout(0, 12));
+        ((JPanel) dialog.getContentPane()).setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
+        Theme.styleWindowBackground((JPanel) dialog.getContentPane());
+
+        dialog.add(new JScrollPane(textArea), BorderLayout.CENTER);
+
+        JButton saveButton = Theme.createLinkButton("Save as .txt");
+        saveButton.addActionListener(e -> onSaveResultToFile(url, message));
+
+        JButton okButton = Theme.createPrimaryButton("OK");
+        okButton.addActionListener(e -> dialog.dispose());
+
+        JPanel buttonRow = new JPanel(new BorderLayout());
+        Theme.styleWindowBackground(buttonRow);
+        buttonRow.add(saveButton, BorderLayout.WEST);
+        buttonRow.add(okButton, BorderLayout.EAST);
+        dialog.add(buttonRow, BorderLayout.SOUTH);
+
+        dialog.setSize(640, 480);
+        dialog.setLocationRelativeTo(this);
+        dialog.setVisible(true);
+    }
+
+    private String buildResultText(String url, UserConnection.TaskTreeResult result) {
+        if (!result.found()) {
+            return result.errorMessage();
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("Root URL: ").append(url).append("\n");
+        sb.append("Title: ").append(result.title()).append("\n\n");
+
+        java.util.Map<String, Long> counts = result.countByStatus();
+        sb.append("Crawl tree status (").append(result.tree().size()).append(" pages total):\n");
+        for (String status : java.util.List.of("PENDING", "RUNNING", "DONE", "FAILED", "CANCELLED")) {
+            sb.append("  ").append(status).append(": ").append(counts.getOrDefault(status, 0L)).append("\n");
+        }
+
+        sb.append("\nAll pages in this crawl tree:\n");
+        if (result.tree().isEmpty()) {
+            sb.append("(empty)\n");
+        } else {
+            for (UserConnection.TaskTreeNode node : result.tree()) {
+                sb.append(node.status()).append("\t").append(node.url()).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private void onSaveResultToFile(String url, String content) {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setSelectedFile(new java.io.File(buildDefaultFileName(url)));
+        int choice = chooser.showSaveDialog(this);
+        if (choice != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+
+        java.io.File file = chooser.getSelectedFile();
+        try {
+            java.nio.file.Files.writeString(file.toPath(), content, StandardCharsets.UTF_8);
+            JOptionPane.showMessageDialog(this, "Saved to: " + file.getAbsolutePath(),
+                    "Saved", JOptionPane.INFORMATION_MESSAGE);
+        } catch (IOException e) {
+            JOptionPane.showMessageDialog(this, "Could not save file: " + e.getMessage(),
+                    "Error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private String buildDefaultFileName(String url) {
+        String slug = url.replaceAll("^https?://", "").replaceAll("[^a-zA-Z0-9]+", "_");
+        if (slug.length() > 50) {
+            slug = slug.substring(0, 50);
+        }
+        return "crawl_result_" + slug + ".txt";
     }
 
     public static void main(String[] args) throws Exception {

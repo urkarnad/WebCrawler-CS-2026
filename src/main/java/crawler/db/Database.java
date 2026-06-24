@@ -2,6 +2,7 @@ package crawler.db;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 
@@ -30,9 +31,12 @@ public class Database {
                         depth INTEGER NOT NULL,
                         status TEXT NOT NULL,
                         retry_count INTEGER NOT NULL DEFAULT 0,
-                        created_at TEXT NOT NULL
+                        created_at TEXT NOT NULL,
+                        owner_username TEXT
                     )
                     """);
+
+            addOwnerUsernameColumnIfMissing(statement);
 
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS results (
@@ -51,6 +55,21 @@ public class Database {
                         role TEXT NOT NULL
                     )
                     """);
+        }
+    }
+
+    private void addOwnerUsernameColumnIfMissing(Statement statement) throws SQLException {
+        boolean hasColumn = false;
+        try (ResultSet rs = statement.executeQuery("PRAGMA table_info(tasks)")) {
+            while (rs.next()) {
+                if ("owner_username".equalsIgnoreCase(rs.getString("name"))) {
+                    hasColumn = true;
+                    break;
+                }
+            }
+        }
+        if (!hasColumn) {
+            statement.execute("ALTER TABLE tasks ADD COLUMN owner_username TEXT");
         }
     }
 

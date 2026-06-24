@@ -8,18 +8,20 @@ public class Task {
     private final int priority;
     private final int depth;
     private final Integer parentTaskId;
+    private final String ownerUsername;
 
     private volatile TaskStatus status;
     private volatile int retryCount;
     private volatile String assignedWorkerId;
     private final Instant createdAt;
 
-    public Task(int id, String url, int priority, int depth, Integer parentTaskId) {
+    public Task(int id, String url, int priority, int depth, Integer parentTaskId, String ownerUsername) {
         this.id = id;
         this.url = url;
         this.priority = priority;
         this.depth = depth;
         this.parentTaskId = parentTaskId;
+        this.ownerUsername = ownerUsername;
         this.status = TaskStatus.PENDING;
         this.retryCount = 0;
         this.assignedWorkerId = null;
@@ -44,6 +46,10 @@ public class Task {
 
     public Integer getParentTaskId() {
         return parentTaskId;
+    }
+
+    public String getOwnerUsername() {
+        return ownerUsername;
     }
 
     public TaskStatus getStatus() {

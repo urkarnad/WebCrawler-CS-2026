@@ -15,6 +15,7 @@ public enum PacketType {
     GET_STATS(0x0012),
     RETRY_TASK(0x0013),
     GET_WORKERS(0x0014),
+    CANCEL_TASK(0x0015),
     BROADCAST(0x00FF);
 
     private final int code;

@@ -96,6 +96,7 @@ public class ClientHandler implements Runnable {
             case KICK_WORKER -> requireRole(request, Role.ADMIN, this::handleKickWorker);
             case GET_STATS -> requireRole(request, Role.ADMIN, this::handleGetStats);
             case GET_WORKERS -> requireRole(request, Role.ADMIN, this::handleGetWorkers);
+            case CANCEL_TASK -> requireAnyAuthenticatedUser(request, this::handleCancelTask);
             default -> errorResponse(request.taskId, "Unsupported package type: " + request.type);
         };
     }
@@ -194,7 +195,7 @@ public class ClientHandler implements Runnable {
             return errorResponse(request.taskId, "URL in blacklist: " + url);
         }
 
-        Task task = taskQueue.addTask(url, 1, depth, null);
+        Task task = taskQueue.addTask(url, 1, depth, null, currentUser.username());
         if (task == null) {
             return errorResponse(request.taskId, "URL has already added: " + url);
         }
@@ -222,6 +223,13 @@ public class ClientHandler implements Runnable {
     }
 
     private Packet handleTaskResult(Packet request) {
+        int taskId = request.taskId;
+
+        Task existingTask = taskQueue.getTaskById(taskId);
+        if (existingTask != null && existingTask.getStatus() == crawler.model.TaskStatus.CANCELLED) {
+            return new Packet(PacketType.TASK_RESULT, taskId, encodeString("IGNORED_CANCELLED"));
+        }
+
         String payload = decodeString(request.payload);
         String[] parts = payload.split(java.util.regex.Pattern.quote(RESULT_DELIMITER), 3);
         String title = parts.length > 0 ? parts[0] : "";
@@ -230,7 +238,6 @@ public class ClientHandler implements Runnable {
                 ? Arrays.asList(parts[2].split(LINKS_DELIMITER))
                 : List.of();
 
-        int taskId = request.taskId;
         taskQueue.markDone(taskId);
 
         CrawlResult result = new CrawlResult(taskId, title, null, links);
@@ -249,11 +256,13 @@ public class ClientHandler implements Runnable {
     }
 
     private void enqueueDiscoveredLinks(List<String> links, int childDepth, int parentTaskId) {
+        Task parentTask = taskQueue.getTaskById(parentTaskId);
+        String ownerUsername = parentTask != null ? parentTask.getOwnerUsername() : null;
         for (String link : links) {
             if (link.isBlank() || !blacklist.isAllowed(link)) {
                 continue;
             }
-            Task newTask = taskQueue.addTask(link, 1, childDepth, parentTaskId);
+            Task newTask = taskQueue.addTask(link, 1, childDepth, parentTaskId, ownerUsername);
             if (newTask != null) {
                 persistTask(newTask);
             }
@@ -315,12 +324,43 @@ public class ClientHandler implements Runnable {
                 return new Packet(PacketType.GET_RESULT, taskId, encodeString("NOT_FOUND"));
             }
             CrawlResult result = resultOpt.get();
-            String payload = result.title + RESULT_DELIMITER
-                    + String.join(LINKS_DELIMITER, result.foundLinks);
+
+            List<Task> subtree = taskQueue.collectSubtree(taskId);
+            String treePayload = subtree.stream()
+                    .map(t -> t.getStatus().name() + ":" + t.getUrl())
+                    .collect(java.util.stream.Collectors.joining(LINKS_DELIMITER));
+
+            String payload = result.title + RESULT_DELIMITER + treePayload;
             return new Packet(PacketType.GET_RESULT, taskId, encodeString(payload));
         } catch (SQLException e) {
             return errorResponse(taskId, "Error reading statistics from the database: " + e.getMessage());
         }
+    }
+
+    private Packet handleCancelTask(Packet request) {
+        int taskId = request.taskId;
+        Task rootTask = taskQueue.getTaskById(taskId);
+        if (rootTask == null) {
+            return errorResponse(taskId, "Task not found: #" + taskId);
+        }
+
+        boolean isOwner = rootTask.getOwnerUsername() != null
+                && rootTask.getOwnerUsername().equals(currentUser.username());
+        boolean isAdmin = currentUser.role() == Role.ADMIN;
+        if (!isOwner && !isAdmin) {
+            return errorResponse(taskId, "Insufficient rights: only the task owner or an admin can cancel it");
+        }
+
+        int cancelledCount = taskQueue.cancelSubtree(taskId);
+        if (cancelledCount == 0) {
+            return errorResponse(taskId,
+                    "Task cannot be cancelled (status: " + rootTask.getStatus() + ", no pending/running descendants)");
+        }
+
+        for (Task task : taskQueue.collectSubtree(taskId)) {
+            persistTask(task);
+        }
+        return new Packet(PacketType.CANCEL_TASK, taskId, encodeString("CANCELLED"));
     }
 
     private Packet errorResponse(int taskId, String message) {

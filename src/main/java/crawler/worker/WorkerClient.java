@@ -13,21 +13,12 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 
-/**
- * Клієнт-робітник: підключається до сервера, авторизується, і в циклі
- * забирає задачі (FETCH_TASK), завантажує та парсить сторінку, повертає
- * результат (TASK_RESULT). Паралельно окремий потік шле HEARTBEAT.
- *
- * Архітектурне рішення: оскільки HeartbeatSender пише в той самий сокет
- * з іншого потоку, читання відповідей теж винесене в окремий потік
- * (readerThread), який кладе кожен отриманий пакет у чергу (responseQueue).
- * Основний цикл бере відповіді з цієї черги - так гарантовано не виникає
- * конфлікту "хто читає з InputStream одночасно".
- */
+
 public class WorkerClient {
 
     private final String host;
@@ -38,7 +29,11 @@ public class WorkerClient {
 
     private final PacketEncoder encoder = new PacketEncoder();
     private final PacketDecoder decoder = new PacketDecoder();
-    private final HttpClient httpClient = HttpClient.newHttpClient();
+
+    private final HttpClient httpClient = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .connectTimeout(Duration.ofSeconds(10))
+            .build();
 
     private final BlockingQueue<Packet> responseQueue = new LinkedBlockingQueue<>();
     private final Object writeLock = new Object();
@@ -82,11 +77,6 @@ public class WorkerClient {
                 byte[] decrypted = cipher.decrypt(encrypted);
                 Packet packet = decoder.decode(new DataInputStream(new ByteArrayInputStream(decrypted)));
 
-                // HEARTBEAT-відповіді не повинні потрапляти в responseQueue:
-                // HeartbeatSender сам не чекає на відповідь, а mainLoop чекає
-                // на відповідь саме до свого запиту (FETCH_TASK/TASK_RESULT/AUTH).
-                // Якби HEARTBEAT-відповідь потрапила в черзу, awaitResponse() міг би
-                // помилково забрати її замість потрібної відповіді.
                 if (packet.type != PacketType.HEARTBEAT) {
                     responseQueue.add(packet);
                 }
@@ -99,14 +89,9 @@ public class WorkerClient {
     private void authenticate() throws IOException {
         send(new Packet(PacketType.AUTH, 0, workerId.getBytes(StandardCharsets.UTF_8)));
         Packet response = awaitResponse();
-        System.out.println("Авторизація: " + new String(response.payload, StandardCharsets.UTF_8));
+        System.out.println("Authorization: " + new String(response.payload, StandardCharsets.UTF_8));
     }
 
-    /**
-     * Головний цикл робітника: просить задачу, виконує її, надсилає результат,
-     * і одразу просить наступну. Якщо черга порожня - чекає трохи перед повторним запитом,
-     * щоб не "спамити" сервер запитами вхолосту.
-     */
     private void mainLoop() throws IOException {
         while (running) {
             send(new Packet(PacketType.FETCH_TASK, 0, new byte[0]));
@@ -118,15 +103,11 @@ public class WorkerClient {
                 continue;
             }
             if (payload.startsWith("ERROR")) {
-                // несподівана відмова сервера (наприклад, втрачена авторизація) -
-                // логуємо і чекаємо, а не намагаємось трактувати текст помилки як URL
-                System.err.println("FETCH_TASK відхилено: " + payload);
+                System.err.println("FETCH_TASK rejected: " + payload);
                 sleepQuietly(3000);
                 continue;
             }
 
-            // Payload формату "url|||depth" - depth потрібен, щоб правильно
-            // виставити depth-1 для посилань, знайдених на цій сторінці.
             int taskId = taskPacket.taskId;
             String[] parts = payload.split(java.util.regex.Pattern.quote(RESULT_DELIMITER), 2);
             String url = parts[0];
@@ -144,20 +125,15 @@ public class WorkerClient {
             String title = scraper.extractTitle(html);
             List<String> links = scraper.extractLinks(html);
 
-            System.out.println("Задача #" + taskId + " (" + url + ", depth=" + depth + "): title=\"" + title
-                    + "\", знайдено посилань: " + links.size());
+            System.out.println("Task #" + taskId + " (" + url + ", depth=" + depth + "): title=\"" + title
+                    + "\", links found: " + links.size());
 
-            // depth передається назад серверу - саме сервер вирішує, додавати
-            // знайдені посилання в чергу як нові задачі чи ні (depth > 0),
-            // бо лише сервер відповідає за TaskQueue і дедуплікацію.
             String resultPayload = title + RESULT_DELIMITER + depth + RESULT_DELIMITER
                     + String.join(LINKS_DELIMITER, links);
             send(new Packet(PacketType.TASK_RESULT, taskId, resultPayload.getBytes(StandardCharsets.UTF_8)));
             awaitResponse();
         } catch (Exception e) {
-            System.err.println("Помилка обробки задачі #" + taskId + ": " + e.getMessage());
-            // у цій версії просто логуємо; сервер сам поверне задачу в чергу
-            // через heartbeat-таймаут, якщо ми взагалі не відповімо TASK_RESULT-ом
+            System.err.println("Task processing error #" + taskId + ": " + e.getMessage());
         }
     }
 
@@ -170,8 +146,16 @@ public class WorkerClient {
     }
 
     private String fetchPage(String url) throws IOException, InterruptedException {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(url)).GET().build();
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .header("User-Agent", "Mozilla/5.0 (compatible; DistributedCrawlerBot/1.0; university project)")
+                .timeout(Duration.ofSeconds(15))
+                .GET()
+                .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+
+        if (response.statusCode() >= 400) {
+            throw new IOException("HTTP " + response.statusCode() + " for " + url);
+        }
         return response.body();
     }
 
@@ -189,12 +173,12 @@ public class WorkerClient {
         try {
             Packet packet = responseQueue.poll(10, java.util.concurrent.TimeUnit.SECONDS);
             if (packet == null) {
-                throw new IOException("Сервер не відповів вчасно");
+                throw new IOException("The server did not respond in time.");
             }
             return packet;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IOException("Очікування відповіді перерване", e);
+            throw new IOException("Waiting for response interrupted", e);
         }
     }
 

@@ -108,8 +108,46 @@ public class UserConnection implements AutoCloseable {
         return new String(response.payload, StandardCharsets.UTF_8);
     }
 
-    public synchronized String getResult(int taskId) throws IOException {
+    public record TaskTreeNode(String status, String url) {
+    }
+
+    public record TaskTreeResult(boolean found, String errorMessage, String title, java.util.List<TaskTreeNode> tree) {
+
+        public java.util.Map<String, Long> countByStatus() {
+            return tree.stream().collect(java.util.stream.Collectors.groupingBy(
+                    TaskTreeNode::status, java.util.stream.Collectors.counting()));
+        }
+    }
+
+    public synchronized TaskTreeResult getResult(int taskId) throws IOException {
         send(new Packet(PacketType.GET_RESULT, taskId, new byte[0]));
+        Packet response = receive();
+        String payload = new String(response.payload, StandardCharsets.UTF_8);
+
+        if (payload.equals("NOT_FOUND")) {
+            return new TaskTreeResult(false, "The result is not yet ready (the task is in processing or not completed).",
+                    null, java.util.List.of());
+        }
+        if (payload.startsWith("ERROR")) {
+            return new TaskTreeResult(false, payload, null, java.util.List.of());
+        }
+
+        String[] parts = payload.split("\\|\\|\\|", 2);
+        String title = parts.length > 0 ? parts[0] : "";
+        java.util.List<TaskTreeNode> tree = new java.util.ArrayList<>();
+        if (parts.length > 1 && !parts[1].isEmpty()) {
+            for (String node : parts[1].split(",")) {
+                String[] statusAndUrl = node.split(":", 2);
+                if (statusAndUrl.length == 2) {
+                    tree.add(new TaskTreeNode(statusAndUrl[0], statusAndUrl[1]));
+                }
+            }
+        }
+        return new TaskTreeResult(true, null, title, tree);
+    }
+
+    public synchronized String cancelTask(int taskId) throws IOException {
+        send(new Packet(PacketType.CANCEL_TASK, taskId, new byte[0]));
         Packet response = receive();
         return new String(response.payload, StandardCharsets.UTF_8);
     }
