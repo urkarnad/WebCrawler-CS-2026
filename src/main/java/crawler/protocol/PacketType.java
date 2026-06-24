@@ -9,10 +9,12 @@ public enum PacketType {
     HEARTBEAT(0x0004),
     AUTH(0x0005),
     GET_RESULT(0x0006),
+    REGISTER(0x0007),
     BLACKLIST_ADD(0x0010),
     KICK_WORKER(0x0011),
     GET_STATS(0x0012),
     RETRY_TASK(0x0013),
+    GET_WORKERS(0x0014),
     BROADCAST(0x00FF);
 
     private final int code;

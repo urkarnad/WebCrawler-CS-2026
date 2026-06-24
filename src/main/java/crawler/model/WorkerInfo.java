@@ -3,14 +3,23 @@ package crawler.model;
 import java.time.Instant;
 
 public class WorkerInfo {
-    public String workerId;
-    volatile Instant lastHeartbeat;
-    volatile boolean busy;
+
+    public final String workerId;
+    public volatile Instant lastHeartbeat;
+    public volatile boolean busy;
 
     public WorkerInfo(String workerId) {
         this.workerId = workerId;
         this.lastHeartbeat = Instant.now();
         this.busy = false;
+    }
+
+    public String getWorkerId() {
+        return workerId;
+    }
+
+    public Instant getLastHeartbeat() {
+        return lastHeartbeat;
     }
 
     public void touchHeartbeat() {
@@ -19,6 +28,10 @@ public class WorkerInfo {
 
     public boolean isBusy() {
         return busy;
+    }
+
+    public void setBusy(boolean busy) {
+        this.busy = busy;
     }
 
     public boolean isStale(int timeoutSeconds) {

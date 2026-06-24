@@ -24,7 +24,7 @@ public class AesCipher {
             cipher.init(Cipher.ENCRYPT_MODE, keySpec);
             return cipher.doFinal(data);
         } catch (Exception e) {
-            throw new RuntimeException("Помилка шифрування: " + e.getMessage(), e);
+            throw new RuntimeException("Encryption Error: " + e.getMessage(), e);
         }
     }
 
@@ -34,7 +34,7 @@ public class AesCipher {
             cipher.init(Cipher.DECRYPT_MODE, keySpec);
             return cipher.doFinal(data);
         } catch (Exception e) {
-            throw new RuntimeException("Помилка дешифрування: " + e.getMessage(), e);
+            throw new RuntimeException("Decryption Error: " + e.getMessage(), e);
         }
     }
 }

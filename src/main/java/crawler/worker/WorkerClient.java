@@ -17,7 +17,17 @@ import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 
-
+/**
+ * Клієнт-робітник: підключається до сервера, авторизується, і в циклі
+ * забирає задачі (FETCH_TASK), завантажує та парсить сторінку, повертає
+ * результат (TASK_RESULT). Паралельно окремий потік шле HEARTBEAT.
+ *
+ * Архітектурне рішення: оскільки HeartbeatSender пише в той самий сокет
+ * з іншого потоку, читання відповідей теж винесене в окремий потік
+ * (readerThread), який кладе кожен отриманий пакет у чергу (responseQueue).
+ * Основний цикл бере відповіді з цієї черги - так гарантовано не виникає
+ * конфлікту "хто читає з InputStream одночасно".
+ */
 public class WorkerClient {
 
     private final String host;
@@ -72,6 +82,11 @@ public class WorkerClient {
                 byte[] decrypted = cipher.decrypt(encrypted);
                 Packet packet = decoder.decode(new DataInputStream(new ByteArrayInputStream(decrypted)));
 
+                // HEARTBEAT-відповіді не повинні потрапляти в responseQueue:
+                // HeartbeatSender сам не чекає на відповідь, а mainLoop чекає
+                // на відповідь саме до свого запиту (FETCH_TASK/TASK_RESULT/AUTH).
+                // Якби HEARTBEAT-відповідь потрапила в черзу, awaitResponse() міг би
+                // помилково забрати її замість потрібної відповіді.
                 if (packet.type != PacketType.HEARTBEAT) {
                     responseQueue.add(packet);
                 }
@@ -87,6 +102,11 @@ public class WorkerClient {
         System.out.println("Авторизація: " + new String(response.payload, StandardCharsets.UTF_8));
     }
 
+    /**
+     * Головний цикл робітника: просить задачу, виконує її, надсилає результат,
+     * і одразу просить наступну. Якщо черга порожня - чекає трохи перед повторним запитом,
+     * щоб не "спамити" сервер запитами вхолосту.
+     */
     private void mainLoop() throws IOException {
         while (running) {
             send(new Packet(PacketType.FETCH_TASK, 0, new byte[0]));
@@ -97,30 +117,55 @@ public class WorkerClient {
                 sleepQuietly(3000);
                 continue;
             }
+            if (payload.startsWith("ERROR")) {
+                // несподівана відмова сервера (наприклад, втрачена авторизація) -
+                // логуємо і чекаємо, а не намагаємось трактувати текст помилки як URL
+                System.err.println("FETCH_TASK відхилено: " + payload);
+                sleepQuietly(3000);
+                continue;
+            }
 
+            // Payload формату "url|||depth" - depth потрібен, щоб правильно
+            // виставити depth-1 для посилань, знайдених на цій сторінці.
             int taskId = taskPacket.taskId;
-            String url = payload;
-            processTask(taskId, url);
+            String[] parts = payload.split(java.util.regex.Pattern.quote(RESULT_DELIMITER), 2);
+            String url = parts[0];
+            int depth = parts.length > 1 ? parseIntSafely(parts[1]) : 0;
+            processTask(taskId, url, depth);
         }
     }
 
     private static final String RESULT_DELIMITER = "|||";
     private static final String LINKS_DELIMITER = ",";
 
-    private void processTask(int taskId, String url) {
+    private void processTask(int taskId, String url, int depth) {
         try {
             String html = fetchPage(url);
             String title = scraper.extractTitle(html);
             List<String> links = scraper.extractLinks(html);
 
-            System.out.println("Задача #" + taskId + " (" + url + "): title=\"" + title
+            System.out.println("Задача #" + taskId + " (" + url + ", depth=" + depth + "): title=\"" + title
                     + "\", знайдено посилань: " + links.size());
 
-            String resultPayload = title + RESULT_DELIMITER + String.join(LINKS_DELIMITER, links);
+            // depth передається назад серверу - саме сервер вирішує, додавати
+            // знайдені посилання в чергу як нові задачі чи ні (depth > 0),
+            // бо лише сервер відповідає за TaskQueue і дедуплікацію.
+            String resultPayload = title + RESULT_DELIMITER + depth + RESULT_DELIMITER
+                    + String.join(LINKS_DELIMITER, links);
             send(new Packet(PacketType.TASK_RESULT, taskId, resultPayload.getBytes(StandardCharsets.UTF_8)));
             awaitResponse();
         } catch (Exception e) {
             System.err.println("Помилка обробки задачі #" + taskId + ": " + e.getMessage());
+            // у цій версії просто логуємо; сервер сам поверне задачу в чергу
+            // через heartbeat-таймаут, якщо ми взагалі не відповімо TASK_RESULT-ом
+        }
+    }
+
+    private int parseIntSafely(String raw) {
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 
@@ -174,7 +219,7 @@ public class WorkerClient {
         String workerId = args.length > 2 ? args[2] : "worker-" + System.currentTimeMillis();
         String encryptionKey = args.length > 3 ? args[3] : "meowmeowmeowmeow";
 
-        System.out.println("Запуск робітника " + workerId + ", підключення до " + host + ":" + port);
+        System.out.println("Worker starting " + workerId + ", connecting to " + host + ":" + port);
         WorkerClient worker = new WorkerClient(host, port, workerId, encryptionKey);
         worker.start();
     }

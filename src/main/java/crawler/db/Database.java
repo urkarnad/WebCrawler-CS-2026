@@ -1,6 +1,5 @@
 package crawler.db;
 
-
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -20,7 +19,6 @@ public class Database {
     public static Database inMemory() throws SQLException {
         return new Database(":memory:");
     }
-
 
     private void createTables() throws SQLException {
         try (Statement statement = connection.createStatement()) {
@@ -43,6 +41,14 @@ public class Database {
                         raw_content TEXT,
                         found_links TEXT,
                         FOREIGN KEY (task_id) REFERENCES tasks(id)
+                    )
+                    """);
+
+            statement.execute("""
+                    CREATE TABLE IF NOT EXISTS users (
+                        username TEXT PRIMARY KEY,
+                        password_hash TEXT NOT NULL,
+                        role TEXT NOT NULL
                     )
                     """);
         }

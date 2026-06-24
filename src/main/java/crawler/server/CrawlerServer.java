@@ -1,9 +1,11 @@
 package crawler.server;
 
+import crawler.auth.JwtUtil;
 import crawler.crypto.AesCipher;
 import crawler.db.Database;
 import crawler.db.ResultRepository;
 import crawler.db.TaskRepository;
+import crawler.db.UserRepository;
 import crawler.model.Task;
 import crawler.model.WorkerInfo;
 
@@ -23,10 +25,12 @@ public class CrawlerServer {
     private final WorkerRegistry workerRegistry = new WorkerRegistry();
     private final Blacklist blacklist = new Blacklist();
     private final AesCipher cipher;
+    private final JwtUtil jwtUtil = new JwtUtil();
 
     private final Database database;
     private final TaskRepository taskRepository;
     private final ResultRepository resultRepository;
+    private final UserRepository userRepository;
 
     private final ExecutorService connectionPool = Executors.newVirtualThreadPerTaskExecutor();
     private final ScheduledExecutorServiceWrapper staleWorkerChecker = new ScheduledExecutorServiceWrapper();
@@ -40,12 +44,13 @@ public class CrawlerServer {
         this.database = new Database(dbFilePath);
         this.taskRepository = new TaskRepository(database);
         this.resultRepository = new ResultRepository(database);
+        this.userRepository = new UserRepository(database);
     }
 
     public void start() throws IOException {
         serverSocket = new ServerSocket(port);
         running = true;
-        System.out.println("Сервер запущено на порту " + port);
+        System.out.println("Server started on port " + port);
 
         staleWorkerChecker.scheduleEvery(5, this::reclaimStaleWorkerTasks);
 
@@ -53,11 +58,11 @@ public class CrawlerServer {
             try {
                 Socket clientSocket = serverSocket.accept();
                 ClientHandler handler = new ClientHandler(clientSocket, taskQueue, workerRegistry, blacklist,
-                        cipher, taskRepository, resultRepository);
+                        cipher, taskRepository, resultRepository, userRepository, jwtUtil);
                 connectionPool.submit(handler);
             } catch (IOException e) {
                 if (running) {
-                    System.err.println("Помилка прийому з'єднання: " + e.getMessage());
+                    System.err.println("Connection reception error: " + e.getMessage());
                 }
             }
         }
@@ -73,7 +78,7 @@ public class CrawlerServer {
         try {
             database.close();
         } catch (SQLException e) {
-            System.err.println("Помилка закриття БД: " + e.getMessage());
+            System.err.println("Error closing database: " + e.getMessage());
         }
     }
 
@@ -83,7 +88,7 @@ public class CrawlerServer {
                 taskQueue.requeueAfterFailure(task.getId());
             }
             workerRegistry.remove(worker.workerId);
-            System.out.println("Робітник " + worker.workerId + " відключений через відсутність heartbeat");
+            System.out.println("Worker " + worker.workerId + " disabled due to lack of heartbeat");
         }
     }
 
@@ -107,6 +112,20 @@ public class CrawlerServer {
         return resultRepository;
     }
 
+    public UserRepository getUserRepository() {
+        return userRepository;
+    }
+
+
+    public static void main(String[] args) throws Exception {
+        int port = args.length > 0 ? Integer.parseInt(args[0]) : 9876;
+        String encryptionKey = args.length > 1 ? args[1] : "meowmeowmeowmeow";
+        String dbFilePath = args.length > 2 ? args[2] : "crawler.db";
+
+        CrawlerServer server = new CrawlerServer(port, encryptionKey, dbFilePath);
+        server.start();
+    }
+
 
     private static class ScheduledExecutorServiceWrapper {
         private final java.util.concurrent.ScheduledExecutorService executor =
@@ -119,14 +138,5 @@ public class CrawlerServer {
         void shutdown() {
             executor.shutdown();
         }
-    }
-
-    public static void main(String[] args) throws Exception {
-        int port = args.length > 0 ? Integer.parseInt(args[0]) : 9876;
-        String encryptionKey = args.length > 1 ? args[1] : "meowmeowmeowmeow";
-        String dbFilePath = args.length > 2 ? args[2] : "crawler.db";
-
-        CrawlerServer server = new CrawlerServer(port, encryptionKey, dbFilePath);
-        server.start();
     }
 }

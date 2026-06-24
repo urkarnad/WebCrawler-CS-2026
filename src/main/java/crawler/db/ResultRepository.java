@@ -16,7 +16,6 @@ public class ResultRepository {
 
 
     public ResultRepository(Database database) {
-
         this.connection = database.getConnection();
     }
 
