@@ -20,8 +20,8 @@ public class TaskRepository {
 
     public void save(Task task) throws SQLException {
         String sql = """
-                INSERT INTO tasks (id, url, priority, depth, status, retry_count, created_at, owner_username)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO tasks (id, url, priority, depth, status, retry_count, created_at, owner_username, root_task_id, same_domain_only)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     status = excluded.status,
                     retry_count = excluded.retry_count
@@ -35,6 +35,8 @@ public class TaskRepository {
             statement.setInt(6, task.getRetryCount());
             statement.setString(7, task.getCreatedAt().toString());
             statement.setString(8, task.getOwnerUsername());
+            statement.setInt(9, task.getRootTaskId());
+            statement.setInt(10, task.isSameDomainOnly() ? 1 : 0);
             statement.executeUpdate();
         }
     }
@@ -99,7 +101,9 @@ public class TaskRepository {
                 rs.getInt("priority"),
                 rs.getInt("depth"),
                 null,
-                rs.getString("owner_username")
+                rs.getInt("root_task_id"),
+                rs.getString("owner_username"),
+                rs.getInt("same_domain_only") != 0
         );
         task.setStatus(TaskStatus.valueOf(rs.getString("status")));
         for (int i = 0; i < rs.getInt("retry_count"); i++) {

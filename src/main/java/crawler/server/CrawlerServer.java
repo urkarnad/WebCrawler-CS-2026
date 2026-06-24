@@ -47,12 +47,15 @@ public class CrawlerServer {
         this.userRepository = new UserRepository(database);
     }
 
+    private static final int STALE_TASK_TIMEOUT_SECONDS = 60;
+
     public void start() throws IOException {
         serverSocket = new ServerSocket(port);
         running = true;
         System.out.println("Server started on port " + port);
 
         staleWorkerChecker.scheduleEvery(5, this::reclaimStaleWorkerTasks);
+        staleWorkerChecker.scheduleEvery(10, this::reclaimStaleRunningTasks);
 
         while (running) {
             try {
@@ -89,6 +92,14 @@ public class CrawlerServer {
             }
             workerRegistry.remove(worker.workerId);
             System.out.println("Worker " + worker.workerId + " disabled due to lack of heartbeat");
+        }
+    }
+
+    private void reclaimStaleRunningTasks() {
+        for (Task task : taskQueue.findStaleRunningTasks(STALE_TASK_TIMEOUT_SECONDS)) {
+            taskQueue.requeueAfterFailure(task.getId());
+            System.out.println("Task #" + task.getId() + " (" + task.getUrl()
+                    + ") reclaimed after exceeding " + STALE_TASK_TIMEOUT_SECONDS + "s in RUNNING state");
         }
     }
 

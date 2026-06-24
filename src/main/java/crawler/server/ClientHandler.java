@@ -186,19 +186,17 @@ public class ClientHandler implements Runnable {
 
     private Packet handleNewTask(Packet request) {
         String payload = decodeString(request.payload);
-        String[] parts = payload.split(java.util.regex.Pattern.quote(RESULT_DELIMITER), 2);
+        String[] parts = payload.split(java.util.regex.Pattern.quote(RESULT_DELIMITER), 3);
         String url = parts[0];
         int requestedDepth = parts.length > 1 ? parseDepthSafely(parts[1]) : 0;
         int depth = Math.max(0, Math.min(requestedDepth, MAX_DEPTH));
+        boolean sameDomainOnly = parts.length > 2 && parts[2].equals("1");
 
         if (!blacklist.isAllowed(url)) {
             return errorResponse(request.taskId, "URL in blacklist: " + url);
         }
 
-        Task task = taskQueue.addTask(url, 1, depth, null, currentUser.username());
-        if (task == null) {
-            return errorResponse(request.taskId, "URL has already added: " + url);
-        }
+        Task task = taskQueue.addTask(url, 1, depth, null, null, currentUser.username(), sameDomainOnly);
 
         persistTask(task);
         return new Packet(PacketType.NEW_TASK, task.getId(), encodeString("ACCEPTED"));
@@ -258,14 +256,35 @@ public class ClientHandler implements Runnable {
     private void enqueueDiscoveredLinks(List<String> links, int childDepth, int parentTaskId) {
         Task parentTask = taskQueue.getTaskById(parentTaskId);
         String ownerUsername = parentTask != null ? parentTask.getOwnerUsername() : null;
+        Integer rootTaskId = parentTask != null ? parentTask.getRootTaskId() : null;
+        boolean sameDomainOnly = parentTask != null && parentTask.isSameDomainOnly();
+
+        String rootDomain = null;
+        if (sameDomainOnly && rootTaskId != null) {
+            Task rootTask = taskQueue.getTaskById(rootTaskId);
+            rootDomain = rootTask != null ? extractDomain(rootTask.getUrl()) : null;
+        }
+
         for (String link : links) {
             if (link.isBlank() || !blacklist.isAllowed(link)) {
                 continue;
             }
-            Task newTask = taskQueue.addTask(link, 1, childDepth, parentTaskId, ownerUsername);
+            if (sameDomainOnly && rootDomain != null && !rootDomain.equalsIgnoreCase(extractDomain(link))) {
+                continue;
+            }
+            Task newTask = taskQueue.addTask(link, 1, childDepth, parentTaskId, rootTaskId, ownerUsername, sameDomainOnly);
             if (newTask != null) {
                 persistTask(newTask);
             }
+        }
+    }
+
+    private String extractDomain(String url) {
+        try {
+            String host = java.net.URI.create(url).getHost();
+            return host;
+        } catch (Exception e) {
+            return null;
         }
     }
 

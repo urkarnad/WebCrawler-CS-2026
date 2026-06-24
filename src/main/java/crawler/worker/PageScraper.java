@@ -1,35 +1,30 @@
 package crawler.worker;
 
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.select.Elements;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 
 public class PageScraper {
 
-    private static final Pattern TITLE_PATTERN =
-            Pattern.compile("<title[^>]*>(.*?)</title>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-
-    private static final Pattern LINK_PATTERN =
-            Pattern.compile("<a\\s+[^>]*href\\s*=\\s*[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE);
-
-
     public String extractTitle(String html) {
-        Matcher matcher = TITLE_PATTERN.matcher(html);
-        if (matcher.find()) {
-            return matcher.group(1).trim();
-        }
-        return "";
+        Document doc = Jsoup.parse(html);
+        return doc.title().trim();
     }
 
-
-    public List<String> extractLinks(String html) {
+    public List<String> extractLinks(String html, String baseUrl) {
+        Document doc = Jsoup.parse(html, baseUrl);
+        Elements anchors = doc.select("a[href]");
         List<String> links = new ArrayList<>();
-        Matcher matcher = LINK_PATTERN.matcher(html);
-        while (matcher.find()) {
-            links.add(matcher.group(1));
+        for (Element anchor : anchors) {
+            String href = anchor.absUrl("href");
+            if (!href.isBlank()) {
+                links.add(href);
+            }
         }
         return links;
     }

@@ -32,11 +32,15 @@ public class Database {
                         status TEXT NOT NULL,
                         retry_count INTEGER NOT NULL DEFAULT 0,
                         created_at TEXT NOT NULL,
-                        owner_username TEXT
+                        owner_username TEXT,
+                        root_task_id INTEGER,
+                        same_domain_only INTEGER NOT NULL DEFAULT 0
                     )
                     """);
 
-            addOwnerUsernameColumnIfMissing(statement);
+            addColumnIfMissing(statement, "tasks", "owner_username", "TEXT");
+            addColumnIfMissing(statement, "tasks", "root_task_id", "INTEGER");
+            addColumnIfMissing(statement, "tasks", "same_domain_only", "INTEGER NOT NULL DEFAULT 0");
 
             statement.execute("""
                     CREATE TABLE IF NOT EXISTS results (
@@ -58,18 +62,18 @@ public class Database {
         }
     }
 
-    private void addOwnerUsernameColumnIfMissing(Statement statement) throws SQLException {
+    private void addColumnIfMissing(Statement statement, String table, String column, String sqlType) throws SQLException {
         boolean hasColumn = false;
-        try (ResultSet rs = statement.executeQuery("PRAGMA table_info(tasks)")) {
+        try (ResultSet rs = statement.executeQuery("PRAGMA table_info(" + table + ")")) {
             while (rs.next()) {
-                if ("owner_username".equalsIgnoreCase(rs.getString("name"))) {
+                if (column.equalsIgnoreCase(rs.getString("name"))) {
                     hasColumn = true;
                     break;
                 }
             }
         }
         if (!hasColumn) {
-            statement.execute("ALTER TABLE tasks ADD COLUMN owner_username TEXT");
+            statement.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + sqlType);
         }
     }
 

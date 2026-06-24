@@ -21,6 +21,7 @@ public class ClientApp extends JFrame {
 
     private JTextField urlField;
     private JSpinner depthSpinner;
+    private JCheckBox sameDomainCheckbox;
     private DefaultTableModel tableModel;
     private JTable table;
 
@@ -93,8 +94,12 @@ public class ClientApp extends JFrame {
     }
 
     private JPanel buildInputPanel() {
-        JPanel panel = new JPanel(new BorderLayout(10, 0));
-        Theme.styleWindowBackground(panel);
+        JPanel container = new JPanel();
+        container.setLayout(new BoxLayout(container, BoxLayout.Y_AXIS));
+        Theme.styleWindowBackground(container);
+
+        JPanel mainRow = new JPanel(new BorderLayout(10, 0));
+        Theme.styleWindowBackground(mainRow);
 
         urlField = new JTextField();
         Theme.applyFieldStyle(urlField);
@@ -115,11 +120,24 @@ public class ClientApp extends JFrame {
         rightPanel.add(depthPanel, BorderLayout.WEST);
         rightPanel.add(addButton, BorderLayout.EAST);
 
-        panel.add(urlLabel, BorderLayout.WEST);
-        panel.add(urlField, BorderLayout.CENTER);
-        panel.add(rightPanel, BorderLayout.EAST);
+        mainRow.add(urlLabel, BorderLayout.WEST);
+        mainRow.add(urlField, BorderLayout.CENTER);
+        mainRow.add(rightPanel, BorderLayout.EAST);
 
-        return panel;
+        JPanel optionsRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 4));
+        Theme.styleWindowBackground(optionsRow);
+
+        sameDomainCheckbox = new JCheckBox("Same domain only (limit recursive crawl to the root domain)");
+        sameDomainCheckbox.setFont(Theme.FONT_LABEL);
+        sameDomainCheckbox.setForeground(Theme.TEXT_SECONDARY);
+        sameDomainCheckbox.setOpaque(false);
+        optionsRow.add(sameDomainCheckbox);
+
+        container.add(mainRow);
+        container.add(Box.createVerticalStrut(8));
+        container.add(optionsRow);
+
+        return container;
     }
 
     private JPanel buildDepthPanel() {
@@ -197,12 +215,13 @@ public class ClientApp extends JFrame {
             return;
         }
         int depth = (Integer) depthSpinner.getValue();
+        boolean sameDomainOnly = sameDomainCheckbox.isSelected();
         urlField.setEnabled(false);
 
         new SwingWorker<UserConnection.TaskSubmission, Void>() {
             @Override
             protected UserConnection.TaskSubmission doInBackground() throws IOException {
-                return connection.addTask(url, depth);
+                return connection.addTask(url, depth, sameDomainOnly);
             }
 
             @Override
@@ -353,10 +372,18 @@ public class ClientApp extends JFrame {
             sb.append("(empty)\n");
         } else {
             for (UserConnection.TaskTreeNode node : result.tree()) {
-                sb.append(node.status()).append("\t").append(node.url()).append("\n");
+                sb.append(node.status()).append("\t").append(decodeUrlForDisplay(node.url())).append("\n");
             }
         }
         return sb.toString();
+    }
+
+    private String decodeUrlForDisplay(String url) {
+        try {
+            return java.net.URLDecoder.decode(url, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return url;
+        }
     }
 
     private void onSaveResultToFile(String url, String content) {

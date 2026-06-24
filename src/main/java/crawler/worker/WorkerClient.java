@@ -123,7 +123,7 @@ public class WorkerClient {
         try {
             String html = fetchPage(url);
             String title = scraper.extractTitle(html);
-            List<String> links = scraper.extractLinks(html);
+            List<String> links = scraper.extractLinks(html, url);
 
             System.out.println("Task #" + taskId + " (" + url + ", depth=" + depth + "): title=\"" + title
                     + "\", links found: " + links.size());
@@ -197,14 +197,33 @@ public class WorkerClient {
         }
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args) throws IOException, InterruptedException {
         String host = args.length > 0 ? args[0] : "localhost";
         int port = args.length > 1 ? Integer.parseInt(args[1]) : 9876;
-        String workerId = args.length > 2 ? args[2] : "worker-" + System.currentTimeMillis();
+        String workerIdPrefix = args.length > 2 ? args[2] : "worker-" + System.currentTimeMillis();
         String encryptionKey = args.length > 3 ? args[3] : "meowmeowmeowmeow";
+        int workerCount = args.length > 4 ? Integer.parseInt(args[4]) : 1;
 
-        System.out.println("Worker starting " + workerId + ", connecting to " + host + ":" + port);
-        WorkerClient worker = new WorkerClient(host, port, workerId, encryptionKey);
-        worker.start();
+        System.out.println("Starting " + workerCount + " worker(s), connecting to " + host + ":" + port);
+
+        List<Thread> workerThreads = new java.util.ArrayList<>();
+        for (int i = 1; i <= workerCount; i++) {
+            String workerId = (workerCount == 1) ? workerIdPrefix : workerIdPrefix + "-" + i;
+            Thread workerThread = new Thread(() -> {
+                try {
+                    WorkerClient worker = new WorkerClient(host, port, workerId, encryptionKey);
+                    System.out.println("Worker starting " + workerId);
+                    worker.start();
+                } catch (IOException e) {
+                    System.err.println("Worker " + workerId + " failed to start: " + e.getMessage());
+                }
+            }, "worker-thread-" + workerId);
+            workerThread.start();
+            workerThreads.add(workerThread);
+        }
+
+        for (Thread workerThread : workerThreads) {
+            workerThread.join();
+        }
     }
 }

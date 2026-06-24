@@ -8,20 +8,26 @@ public class Task {
     private final int priority;
     private final int depth;
     private final Integer parentTaskId;
+    private final int rootTaskId;
     private final String ownerUsername;
+    private final boolean sameDomainOnly;
 
     private volatile TaskStatus status;
     private volatile int retryCount;
     private volatile String assignedWorkerId;
+    private volatile Instant runningSince;
     private final Instant createdAt;
 
-    public Task(int id, String url, int priority, int depth, Integer parentTaskId, String ownerUsername) {
+    public Task(int id, String url, int priority, int depth, Integer parentTaskId, int rootTaskId,
+                String ownerUsername, boolean sameDomainOnly) {
         this.id = id;
         this.url = url;
         this.priority = priority;
         this.depth = depth;
         this.parentTaskId = parentTaskId;
+        this.rootTaskId = rootTaskId;
         this.ownerUsername = ownerUsername;
+        this.sameDomainOnly = sameDomainOnly;
         this.status = TaskStatus.PENDING;
         this.retryCount = 0;
         this.assignedWorkerId = null;
@@ -48,8 +54,16 @@ public class Task {
         return parentTaskId;
     }
 
+    public int getRootTaskId() {
+        return rootTaskId;
+    }
+
     public String getOwnerUsername() {
         return ownerUsername;
+    }
+
+    public boolean isSameDomainOnly() {
+        return sameDomainOnly;
     }
 
     public TaskStatus getStatus() {
@@ -74,6 +88,14 @@ public class Task {
 
     public void setAssignedWorkerId(String assignedWorkerId) {
         this.assignedWorkerId = assignedWorkerId;
+    }
+
+    public Instant getRunningSince() {
+        return runningSince;
+    }
+
+    public void setRunningSince(Instant runningSince) {
+        this.runningSince = runningSince;
     }
 
     public Instant getCreatedAt() {

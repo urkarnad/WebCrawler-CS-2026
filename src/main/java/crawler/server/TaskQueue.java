@@ -17,18 +17,24 @@ public class TaskQueue {
             }
     );
 
-    private final Set<String> knownUrls = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Integer, Task> tasksById = new ConcurrentHashMap<>();
     private final AtomicInteger idGenerator = new AtomicInteger(1);
 
+    private final ConcurrentHashMap<Integer, Set<String>> urlsByRoot = new ConcurrentHashMap<>();
+
     private static final int MAX_RETRY_COUNT = 3;
 
-    public synchronized Task addTask(String url, int priority, int depth, Integer parentTaskId, String ownerUsername) {
-        if (!knownUrls.add(url)) {
+    public synchronized Task addTask(String url, int priority, int depth, Integer parentTaskId,
+                                     Integer rootTaskId, String ownerUsername, boolean sameDomainOnly) {
+        int id = idGenerator.getAndIncrement();
+        int actualRootTaskId = (rootTaskId != null) ? rootTaskId : id;
+
+        Set<String> seenUrls = urlsByRoot.computeIfAbsent(actualRootTaskId, k -> ConcurrentHashMap.newKeySet());
+        if (!seenUrls.add(url)) {
             return null;
         }
-        int id = idGenerator.getAndIncrement();
-        Task task = new Task(id, url, priority, depth, parentTaskId, ownerUsername);
+
+        Task task = new Task(id, url, priority, depth, parentTaskId, actualRootTaskId, ownerUsername, sameDomainOnly);
         tasksById.put(id, task);
         queue.add(task);
         return task;
@@ -41,6 +47,7 @@ public class TaskQueue {
         }
         task.setStatus(TaskStatus.RUNNING);
         task.setAssignedWorkerId(workerId);
+        task.setRunningSince(java.time.Instant.now());
         return task;
     }
 
@@ -48,6 +55,7 @@ public class TaskQueue {
         Task task = tasksById.get(taskId);
         if (task != null) {
             task.setStatus(TaskStatus.DONE);
+            task.setRunningSince(null);
         }
     }
 
@@ -58,6 +66,7 @@ public class TaskQueue {
         }
         task.incrementRetryCount();
         task.setAssignedWorkerId(null);
+        task.setRunningSince(null);
 
         if (task.getRetryCount() > MAX_RETRY_COUNT) {
             task.setStatus(TaskStatus.FAILED);
@@ -80,6 +89,7 @@ public class TaskQueue {
             queue.remove(task);
         }
         task.setStatus(TaskStatus.CANCELLED);
+        task.setRunningSince(null);
         return true;
     }
 
@@ -129,6 +139,15 @@ public class TaskQueue {
         return tasksById.values().stream()
                 .filter(task -> task.getStatus() == TaskStatus.RUNNING
                         && workerId.equals(task.getAssignedWorkerId()))
+                .toList();
+    }
+
+    public synchronized java.util.List<Task> findStaleRunningTasks(int timeoutSeconds) {
+        java.time.Instant cutoff = java.time.Instant.now().minusSeconds(timeoutSeconds);
+        return tasksById.values().stream()
+                .filter(task -> task.getStatus() == TaskStatus.RUNNING
+                        && task.getRunningSince() != null
+                        && task.getRunningSince().isBefore(cutoff))
                 .toList();
     }
 

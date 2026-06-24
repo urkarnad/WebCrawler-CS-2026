@@ -4,6 +4,7 @@ target/
 !**/src/test/**/target/
 .kotlin
 
+crawler.db
 .idea/
 ### IntelliJ IDEA ###
 .idea/modules.xml

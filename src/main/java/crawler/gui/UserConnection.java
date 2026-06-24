@@ -93,8 +93,8 @@ public class UserConnection implements AutoCloseable {
 
     public static final int MAX_DEPTH_CHOICE = 5;
 
-    public synchronized TaskSubmission addTask(String url, int depth) throws IOException {
-        String payload = url + "|||" + depth;
+    public synchronized TaskSubmission addTask(String url, int depth, boolean sameDomainOnly) throws IOException {
+        String payload = url + "|||" + depth + "|||" + (sameDomainOnly ? "1" : "0");
         send(new Packet(PacketType.NEW_TASK, 0, payload.getBytes(StandardCharsets.UTF_8)));
         Packet response = receive();
         String status = new String(response.payload, StandardCharsets.UTF_8);
